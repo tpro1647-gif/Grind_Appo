@@ -25,6 +25,14 @@ jobs:
       - run: npx @capacitor/assets generate --android
       - run: npx cap sync android
 
+      - name: Notification icon banao
+        run: |
+          for d in "mdpi 24" "hdpi 36" "xhdpi 48" "xxhdpi 72" "xxxhdpi 96"; do
+            set -- $d
+            mkdir -p android/app/src/main/res/drawable-$1
+            convert resources/notify.png -resize ${2}x${2} android/app/src/main/res/drawable-$1/ic_stat_notify.png
+          done
+
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v4
