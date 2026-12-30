@@ -398,6 +398,233 @@ function renderRecord(v){
   eb.addEventListener('contextmenu', function(e){ e.preventDefault(); });
   eb.addEventListener('click', function(){ if (editOn) { editOn = false; render(); } });
   v.append(h('div', { class: 'head', style: 'margin:16px 2px 8px' },
+   S.tasks.length > 0 && doneCount(d) >= need(); }
+
+function streak(){
+  var d = today();
+  if (!qualifies(d)) d = addDays(d, -1);
+  var n = 0;
+  while (d >= S.start && qualifies(d)) { n++; d = addDays(d, -1); }
+  return n;
+}
+function span(t, n){
+  var done = 0, missed = 0, td = today();
+  for (var i = 0; i < n; i++) {
+    var d = addDays(td, -i);
+    if (d < S.start || d < t.created) break;
+    if (isDone(d, t)) done++;
+    else if (d < td || isCross(d, t)) missed++;
+  }
+  return { done: done, missed: missed };
+}
+function missedRun(t){
+  var td = today();
+  if (isDone(td, t)) return 0;
+  var n = 0, d = addDays(td, -1);
+  while (d >= S.start && d >= t.created && !isDone(d, t)) { n++; d = addDays(d, -1); }
+  return n;
+}
+
+var tab = 'today';
+function setTab(x){
+  tab = x;
+  ['today', 'stats', 'rem'].forEach(function(k){
+    document.getElementById('t-' + k).className = (k === x) ? 'on' : '';
+  });
+  render();
+}
+document.getElementById('t-today').onclick = function(){ setTab('today'); };
+document.getElementById('t-stats').onclick = function(){ setTab('stats'); };
+document.getElementById('t-rem').onclick = function(){ setTab('rem'); };
+
+document.getElementById('apptitle').onclick = function(){
+  var n = prompt('App ka naam', appTitle());
+  if (n === null) return;
+  n = n.trim();
+  S.appName = n;
+  save();
+  setTitleUI();
+  syncReminders();
+};
+
+function render(){
+  setTitleUI();
+  document.getElementById('date').textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  var v = document.getElementById('view');
+  v.innerHTML = '';
+  if (tab === 'today') renderToday(v);
+  else if (tab === 'stats') renderStats(v);
+  else renderRem(v);
+}
+
+function renderToday(v){
+  var td = today(), data = dayData(td), done = doneCount(td), nd = need();
+  save();
+  v.append(h('div', { class: 'streak' },
+    h('div', { class: 'f' }, '\uD83D\uDD25'),
+    h('div', { class: 'n' }, 'Day ' + streak()),
+    h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.min(100, done / nd * 100) + '%' })),
+    h('div', { class: 'note' }, done >= nd ? 'Streak secured for today' : 'Tick one box in ' + nd + ' tasks: ' + done + '/' + nd)
+  ));
+  S.tasks.forEach(function(t, ti){
+    var arr = data[t.id], good = arr.filter(function(x){ return x === 1; }).length;
+    var boxes = h('div', { class: 'boxes' });
+    arr.forEach(function(st, j){
+      var b = h('div', { class: 'box' + (st === 1 ? ' r' : st === 2 ? ' x' : ''), onclick: function(){ arr[j] = (arr[j] + 1) % 3; save(); render(); } },
+        st === 1 ? '\u2713' : st === 2 ? '\u2715' : '');
+      var inp = h('input', { type: 'text', value: t.labels[j] || '', placeholder: 'name', maxlength: '14' });
+      inp.onchange = function(){ t.labels[j] = inp.value; save(); };
+      boxes.append(h('div', { class: 'col' }, b, inp));
+    });
+    var minus = h('button', { onclick: function(){ if (t.labels.length > 1) { t.labels.pop(); save(); render(); } } }, '\u2212');
+    var plus = h('button', { onclick: function(){ if (t.labels.length < MAX) { t.labels.push(''); save(); render(); } } }, '+');
+    var del = h('button', { onclick: function(){ if (confirm('Delete "' + t.name + '"?')) { S.tasks.splice(ti, 1); save(); render(); } } }, '\uD83D\uDDD1');
+    v.append(h('div', { class: 'card' },
+      h('div', { class: 'head' }, h('span', { class: 'name' }, t.name), h('span', { class: 'ctrl' }, minus, plus, del)),
+      boxes,
+      h('div', { class: 'prog' }, h('i', { style: 'width:' + (good / arr.length * 100) + '%' }))
+    ));
+  });
+  v.append(h('button', { class: 'add', onclick: function(){
+    var n = prompt('Task name'); if (n && n.trim()) { S.tasks.push({ id: uid(), name: n.trim(), labels: [''], created: today() }); save(); render(); }
+  } }, '+ Add Task'));
+}
+
+var calOpen = null, calMonth = {};
+function monthName(y, m){ return new Date(y, m, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
+function dayState(d, t){
+  var td = today();
+  if (d < S.start || d < t.created || d > td) return 'n';
+  if (isDone(d, t)) return 'd';
+  if (isCross(d, t)) return 'm';
+  if (d < td) return 'm';
+  return 'n';
+}
+function totals(t){
+  var td = today(), d = t.created > S.start ? t.created : S.start, done = 0, missed = 0, list = [];
+  while (d <= td) {
+    var s = dayState(d, t);
+    if (s === 'd') done++;
+    if (s === 'm') { missed++; list.push(d); }
+    d = addDays(d, 1);
+  }
+  return { done: done, missed: missed, list: list };
+}
+function boxTotals(t){
+  var td = today(), d = t.created > S.start ? t.created : S.start;
+  var res = t.labels.map(function(l){ return { name: l, done: 0, missed: 0, dates: [], ddates: [] }; });
+  while (d <= td) {
+    var a = peek(d, t);
+    for (var j = 0; j < res.length; j++) {
+      var v = a[j] || 0;
+      if (v === 1) { res[j].done++; res[j].ddates.push(d); }
+      else if (v === 2 || d < td) { res[j].missed++; res[j].dates.push(d); }
+    }
+    d = addDays(d, 1);
+  }
+  return res;
+}
+function niceDate(d){
+  return new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+}
+function buildCal(t){
+  var now = new Date();
+  var cm = calMonth[t.id] || (calMonth[t.id] = { y: now.getFullYear(), m: now.getMonth() });
+  var wrap = h('div', { class: 'cal' });
+  var title = h('b', {}, monthName(cm.y, cm.m));
+  var prev = h('button', { onclick: function(e){ e.stopPropagation(); cm.m--; if (cm.m < 0) { cm.m = 11; cm.y--; } render(); } }, '\u2039');
+  var next = h('button', { onclick: function(e){ e.stopPropagation(); cm.m++; if (cm.m > 11) { cm.m = 0; cm.y++; } render(); } }, '\u203A');
+  wrap.append(h('div', { class: 'calhead' }, prev, title, next));
+  var grid = h('div', { class: 'calgrid' });
+  ['S', 'M', 'T', 'W', 'T', 'F', 'S'].forEach(function(x){ grid.append(h('span', { class: 'dow' }, x)); });
+  var first = new Date(cm.y, cm.m, 1).getDay(), days = new Date(cm.y, cm.m + 1, 0).getDate();
+  for (var i = 0; i < first; i++) grid.append(h('span', {}));
+  var mDone = 0, mMiss = 0, info = h('div', { class: 'calinfo' }, 'Tap a date');
+  for (var n = 1; n <= days; n++) {
+    (function(n){
+      var ds = cm.y + '-' + pad(cm.m + 1) + '-' + pad(n), st = dayState(ds, t);
+      if (st === 'd') mDone++;
+      if (st === 'm') mMiss++;
+      grid.append(h('span', { class: 'cd ' + st + (ds === today() ? ' tdy' : ''), onclick: function(e){
+        e.stopPropagation();
+        info.textContent = niceDate(ds) + ': ' + (st === 'd' ? 'Done' : st === 'm' ? 'Missed' : 'No record');
+      } }, String(n)));
+    })(n);
+  }
+  wrap.append(grid);
+  wrap.append(h('div', { class: 'row' }, h('span', {}, 'This month done'), h('b', {}, String(mDone))));
+  wrap.append(h('div', { class: 'row' }, h('span', {}, 'This month missed'), h('b', {}, String(mMiss))));
+  wrap.append(info);
+  return wrap;
+}
+
+var vY = new Date().getFullYear(), vM = new Date().getMonth();
+function dayCount(d){
+  var r = { done: 0, miss: 0 }, td = today();
+  if (d < S.start || d > td) return r;
+  S.tasks.forEach(function(t){
+    if (d < t.created) return;
+    var a = peek(d, t);
+    t.labels.forEach(function(l, j){
+      if (a[j] === 1) r.done++; else if (a[j] === 2 || d < td) r.miss++;
+    });
+  });
+  return r;
+}
+function monthDays(y, m){
+  var out = [], n = new Date(y, m + 1, 0).getDate();
+  for (var i = 1; i <= n; i++) out.push(y + '-' + pad(m + 1) + '-' + pad(i));
+  return out;
+}
+var selDay = null, editOn = false;
+function renderRecord(v){
+  var td = today();
+  if (!selDay) selDay = td;
+  var head = h('div', { class: 'head' },
+    h('button', { onclick: function(){ vY--; render(); } }, '\u00AB'),
+    h('button', { onclick: function(){ vM--; if (vM < 0) { vM = 11; vY--; } render(); } }, '\u2039'),
+    h('span', { class: 'name' }, monthName(vY, vM)),
+    h('button', { onclick: function(){ vM++; if (vM > 11) { vM = 0; vY++; } render(); } }, '\u203A'),
+    h('button', { onclick: function(){ vY++; render(); } }, '\u00BB'));
+  var cal = h('div', { class: 'card' }, head);
+  var grid = h('div', { class: 'calgrid' });
+  ['S', 'M', 'T', 'W', 'T', 'F', 'S'].forEach(function(x){ grid.append(h('span', { class: 'dow' }, x)); });
+  var first = new Date(vY, vM, 1).getDay();
+  for (var i = 0; i < first; i++) grid.append(h('span', {}));
+  var dn = 0, ms = 0;
+  monthDays(vY, vM).forEach(function(d){
+    var c = dayCount(d), tot = c.done + c.miss;
+    dn += c.done; ms += c.miss;
+    var cls = !tot ? '' : c.done === 0 ? ' m' : c.miss === 0 ? ' d' : ' p';
+    grid.append(h('span', { class: 'cd' + cls + (d === td ? ' tdy' : '') + (d === selDay ? ' sel2' : ''),
+      onclick: function(){ selDay = d; editOn = false; render(); } }, String(Number(d.slice(8)))));
+  });
+  cal.append(grid);
+  cal.append(h('div', { class: 'row' }, h('span', {}, 'Is mahine'), h('span', {}, dn + ' done / ' + ms + ' missed')));
+  cal.append(h('div', { class: 'row' }, h('span', {}, 'Hara: sab \u2713, Peela: \u2713 aur \u2715, Laal: ek bhi \u2713 nahi, Khali: abhi baaki'), ''));
+  v.append(cal);
+
+  var holdT = null, eb = h('button', { class: 'editbtn' + (editOn ? ' on' : '') },
+    editOn ? 'Lock karein' : 'Edit (2 sec dabaye rakhein)');
+  function holdStart(e){
+    if (e && e.preventDefault) e.preventDefault();
+    if (editOn) return;
+    eb.classList.add('hold');
+    holdT = setTimeout(function(){ editOn = true; render(); }, 2000);
+  }
+  function holdEnd(){
+    eb.classList.remove('hold');
+    if (holdT) { clearTimeout(holdT); holdT = null; }
+  }
+  eb.addEventListener('touchstart', holdStart, { passive: false });
+  eb.addEventListener('touchend', holdEnd);
+  eb.addEventListener('touchcancel', holdEnd);
+  eb.addEventListener('mousedown', holdStart);
+  eb.addEventListener('mouseup', holdEnd);
+  eb.addEventListener('mouseleave', holdEnd);
+  eb.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+  eb.addEventListener('click', function(){ if (editOn) { editOn = false; render(); } });
+  v.append(h('div', { class: 'head', style: 'margin:16px 2px 8px' },
     h('span', { class: 'lbl', style: 'margin:0' }, niceDate(selDay)), eb));
   S.tasks.forEach(function(t){
     var a = peek(selDay, t), line = h('div', { class: 'boxes' });
