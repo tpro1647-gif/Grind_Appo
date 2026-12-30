@@ -25,6 +25,10 @@ jobs:
       - run: npx @capacitor/assets generate --android
       - run: npx cap sync android
 
+      - name: Exact alarm permission add karo
+        run: |
+          sed -i 's#<manifest xmlns:android="http://schemas.android.com/apk/res/android">#&\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />#' android/app/src/main/AndroidManifest.xml
+
       - name: ImageMagick install karo
         run: sudo apt-get update && sudo apt-get install -y imagemagick
 
